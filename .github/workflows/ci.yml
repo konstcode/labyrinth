@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # manual start from the Actions tab
+
+permissions:
+  contents: read
+
+# A new push cancels the outdated run of the same branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lint, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Install Bevy dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: check
+    # Pull requests are only checked, downloads are built from main
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest }
+          - { name: windows, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Install Bevy dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      # The game looks for the assets folder next to the executable
+      - name: Package
+        run: |
+          mkdir -p dist/labyrinth
+          cp -r assets README.md LICENSE dist/labyrinth/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/labyrinth.exe dist/labyrinth/
+          else
+            # tar keeps the executable permission, which artifacts drop
+            cp target/release/labyrinth dist/labyrinth/
+            tar -czf dist/labyrinth-linux.tar.gz -C dist labyrinth
+            rm -r dist/labyrinth
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: labyrinth-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
